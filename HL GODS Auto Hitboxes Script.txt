@@ -1,0 +1,1418 @@
+--==================================================
+-- GOD COMMAND SYSTEM (PRIVATE, ALWAYS ON) + COMMAND PANEL
+--==================================================
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local LocalPlayer = Players.LocalPlayer
+
+-- owners (lowercase usernames)
+local OWNERS = {
+	["kyutaro_m1yamura"] = true,
+	["pandaksicess7162"] = true,
+	["blueitim0"] = true,
+}
+
+if LocalPlayer and not OWNERS[LocalPlayer.Name:lower()] then
+	return
+end
+
+local ORBIT_SPEED = 900 -- degrees per second (900 = 2.5 laps per second)
+local ORBIT_RADIUS = 6 -- default orbit radius in studs (adjustable from 1 to 100)
+local MIN_ORBIT_RADIUS = 1
+local MAX_ORBIT_RADIUS = 100
+local ORBIT_SHAPE = "sphere" -- "circle", "oval", "combo", or "sphere" (all 3D positions: up, down, left, right, front, back)
+local SPIRAL_LOOP_KILL = true -- stays active on spiral until target leaves or orbit is stopped/reset
+
+-- auto-equip settings when spiral starts
+local AUTO_EQUIP_SHORT_SWORD = true
+local SHORT_SWORD_NAME = "Short Sword"
+
+local orbitTasks = {}
+local orbitAngles = {}
+
+-- players you gave access to with "god give <name>" (cleared when the script reloads)
+local allowedUsers = {}
+
+-- players marked immune via "god immune <player name>" (cleared with "god unimmune <player name>")
+local immuneUsers = {}
+
+local TRAINING_LIST = { "Burpee", "Think Hard", "Aura Farm", "Jumping Jack", "Situps" }
+
+local TRAINING_ACTIONS = {}
+for _, name in ipairs(TRAINING_LIST) do
+	TRAINING_ACTIONS[name] = true
+end
+
+local TOGGLES = {
+	m1 = "God_M1",
+	m2 = "God_M2",
+	block = "God_Block",
+	grip = "God_Grip",
+	predict = "God_Predict",
+}
+
+local TOGGLE_ORDER = { "m1", "m2", "block", "grip", "predict" }
+
+local panelRefreshers = {}
+local panelGui
+local notifHolder
+
+--==================================================
+-- BOTTOM-LEFT NOTIFICATION SYSTEM (BLOODY THEME)
+--==================================================
+
+local function ensureNotifHolder()
+	if notifHolder and notifHolder.Parent then
+		return notifHolder
+	end
+
+	local playerGui = LocalPlayer and LocalPlayer:FindFirstChild("PlayerGui")
+	if not playerGui then
+		return nil
+	end
+
+	local notifGui = playerGui:FindFirstChild("HLGodsNotifs")
+	if not notifGui then
+		notifGui = Instance.new("ScreenGui")
+		notifGui.Name = "HLGodsNotifs"
+		notifGui.ResetOnSpawn = false
+		notifGui.DisplayOrder = 50
+		notifGui.Parent = playerGui
+	end
+
+	local holder = notifGui:FindFirstChild("BottomLeftStack")
+	if not holder then
+		holder = Instance.new("Frame")
+		holder.Name = "BottomLeftStack"
+		holder.AnchorPoint = Vector2.new(0, 1)
+		holder.Position = UDim2.new(0, 12, 1, -12)
+		holder.Size = UDim2.new(0, 240, 0, 220)
+		holder.BackgroundTransparency = 1
+		holder.Parent = notifGui
+
+		local listLayout = Instance.new("UIListLayout")
+		listLayout.FillDirection = Enum.FillDirection.Vertical
+		listLayout.VerticalAlignment = Enum.VerticalAlignment.Bottom
+		listLayout.HorizontalAlignment = Enum.HorizontalAlignment.Left
+		listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+		listLayout.Padding = UDim.new(0, 6)
+		listLayout.Parent = holder
+	end
+
+	notifHolder = holder
+	return notifHolder
+end
+
+local notifCounter = 0
+
+local function showNotif(titleText, detailText, accentColor)
+	local holder = ensureNotifHolder()
+	if not holder then
+		return
+	end
+
+	notifCounter += 1
+	local bloodAccent = accentColor or Color3.fromRGB(165, 10, 24)
+
+	local card = Instance.new("Frame")
+	card.Name = "NotifCard"
+	card.Size = UDim2.new(1, 0, 0, 44)
+	card.BackgroundColor3 = Color3.fromRGB(18, 5, 8)
+	card.BackgroundTransparency = 0.05
+	card.BorderSizePixel = 0
+	card.LayoutOrder = notifCounter
+	card.Parent = holder
+	Instance.new("UICorner", card).CornerRadius = UDim.new(0, 5)
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = bloodAccent
+	stroke.Thickness = 1.4
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Parent = card
+
+	local bar = Instance.new("Frame")
+	bar.Size = UDim2.new(0, 5, 1, 0)
+	bar.Position = UDim2.new(0, 0, 0, 0)
+	bar.BackgroundColor3 = Color3.fromRGB(210, 16, 32)
+	bar.BorderSizePixel = 0
+	bar.Parent = card
+	Instance.new("UICorner", bar).CornerRadius = UDim.new(0, 5)
+
+	local topLine = Instance.new("TextLabel")
+	topLine.Position = UDim2.new(0, 11, 0, 4)
+	topLine.Size = UDim2.new(1, -15, 0, 16)
+	topLine.BackgroundTransparency = 1
+	topLine.Text = tostring(titleText or "HL GODS"):upper()
+	topLine.TextColor3 = Color3.fromRGB(245, 75, 85)
+	topLine.TextXAlignment = Enum.TextXAlignment.Left
+	topLine.Font = Enum.Font.GothamBlack
+	topLine.TextSize = 11
+	topLine.TextTruncate = Enum.TextTruncate.AtEnd
+	topLine.Parent = card
+
+	local subLine = Instance.new("TextLabel")
+	subLine.Position = UDim2.new(0, 11, 0, 21)
+	subLine.Size = UDim2.new(1, -15, 0, 18)
+	subLine.BackgroundTransparency = 1
+	subLine.Text = tostring(detailText or "")
+	subLine.TextColor3 = Color3.fromRGB(245, 225, 228)
+	subLine.TextXAlignment = Enum.TextXAlignment.Left
+	subLine.Font = Enum.Font.GothamBold
+	subLine.TextSize = 11
+	subLine.TextTruncate = Enum.TextTruncate.AtEnd
+	subLine.Parent = card
+
+	task.delay(3.2, function()
+		if not card or not card.Parent then
+			return
+		end
+
+		local fadeFrame = TweenService:Create(card, TweenInfo.new(0.25), { BackgroundTransparency = 1 })
+		local fadeTop = TweenService:Create(topLine, TweenInfo.new(0.25), { TextTransparency = 1 })
+		local fadeSub = TweenService:Create(subLine, TweenInfo.new(0.25), { TextTransparency = 1 })
+		local fadeBar = TweenService:Create(bar, TweenInfo.new(0.25), { BackgroundTransparency = 1 })
+		local fadeStroke = TweenService:Create(stroke, TweenInfo.new(0.25), { Transparency = 1 })
+
+		fadeFrame:Play()
+		fadeTop:Play()
+		fadeSub:Play()
+		fadeBar:Play()
+		fadeStroke:Play()
+
+		fadeFrame.Completed:Once(function()
+			if card and card.Parent then
+				card:Destroy()
+			end
+		end)
+	end)
+end
+
+--==================================================
+-- CORE FUNCTIONS
+--==================================================
+
+local function findPlayer(searchName)
+	if not searchName or searchName == "" then
+		return nil
+	end
+
+	local query = searchName:lower()
+	local players = Players:GetPlayers()
+
+	-- 1. DisplayName exact match
+	for _, player in ipairs(players) do
+		if player.DisplayName:lower() == query then
+			return player
+		end
+	end
+
+	-- 2. DisplayName partial match
+	local displayMatches = {}
+	for _, player in ipairs(players) do
+		if player.DisplayName:lower():find(query, 1, true) then
+			table.insert(displayMatches, player)
+		end
+	end
+
+	if #displayMatches == 1 then
+		return displayMatches[1]
+	elseif #displayMatches > 1 then
+		warn("Multiple players match that display name. Be more specific.")
+		return nil
+	end
+
+	-- 3. Username (Name) exact match
+	for _, player in ipairs(players) do
+		if player.Name:lower() == query then
+			return player
+		end
+	end
+
+	-- 4. Username (Name) partial match
+	local nameMatches = {}
+	for _, player in ipairs(players) do
+		if player.Name:lower():find(query, 1, true) then
+			table.insert(nameMatches, player)
+		end
+	end
+
+	if #nameMatches == 1 then
+		return nameMatches[1]
+	elseif #nameMatches > 1 then
+		warn("Multiple players match that username. Be more specific.")
+		return nil
+	end
+
+	return nil
+end
+
+local function isPlayerImmune(player)
+	return player ~= nil and immuneUsers[player.UserId] == true
+end
+
+local function setPlayerImmune(player, state)
+	if not player then
+		return false
+	end
+
+	if state then
+		immuneUsers[player.UserId] = true
+	else
+		immuneUsers[player.UserId] = nil
+	end
+
+	return true
+end
+
+local function refreshPanel()
+	for _, fn in ipairs(panelRefreshers) do
+		fn()
+	end
+end
+
+local function findShortSwordTool(player)
+	local containers = {
+		player:FindFirstChild("Backpack"),
+		player:FindFirstChild("StarterGear"),
+	}
+
+	local targetLower = SHORT_SWORD_NAME:lower()
+
+	for _, container in ipairs(containers) do
+		if container then
+			local exact = container:FindFirstChild(SHORT_SWORD_NAME)
+			if exact and exact:IsA("Tool") then
+				return exact
+			end
+
+			for _, item in ipairs(container:GetDescendants()) do
+				if item:IsA("Tool") then
+					local lowerName = item.Name:lower()
+					if lowerName == targetLower or lowerName:find(targetLower, 1, true) then
+						return item
+					end
+				end
+			end
+		end
+	end
+
+	return nil
+end
+
+local function equipShortSword(player)
+	if not AUTO_EQUIP_SHORT_SWORD or player ~= LocalPlayer then
+		return
+	end
+
+	local character = player.Character
+	if not character then
+		return
+	end
+
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid or humanoid.Health <= 0 then
+		return
+	end
+
+	for _, child in ipairs(character:GetChildren()) do
+		if child:IsA("Tool") then
+			local lowerName = child.Name:lower()
+			if lowerName == SHORT_SWORD_NAME:lower() or lowerName:find(SHORT_SWORD_NAME:lower(), 1, true) then
+				return
+			end
+		end
+	end
+
+	local sword = findShortSwordTool(player)
+	if sword and sword:IsA("Tool") then
+		pcall(function()
+			if sword.Parent ~= character then
+				humanoid:EquipTool(sword)
+			end
+		end)
+	end
+end
+
+-- forward declarations for toggle loops
+local setToggle
+local stopToggleLoop
+
+local function stopOrbit(player)
+	orbitTasks[player] = nil
+	orbitAngles[player] = nil
+end
+
+local function targetStillInServer(target)
+	if not target then
+		return false
+	end
+	if not target.Parent then
+		return false
+	end
+	return Players:FindFirstChild(target.Name) == target
+end
+
+local function startOrbit(player, target)
+	if player == target or not target then
+		return
+	end
+
+	equipShortSword(player)
+	stopOrbit(player)
+
+	-- Ensure attack loop is active during spiral loop kill so it keeps swinging until target leaves
+	if SPIRAL_LOOP_KILL and player == LocalPlayer and player:GetAttribute(TOGGLES.m1) ~= true then
+		setToggle(player, "m1", true)
+	end
+
+	local token = {}
+	orbitTasks[player] = token
+	orbitAngles[player] = 0
+
+	task.spawn(function()
+		local last = os.clock()
+		local lastEquipCheck = 0
+
+		while orbitTasks[player] == token do
+			if not targetStillInServer(target) then
+				break
+			end
+
+			local now = os.clock()
+			local dt = now - last
+			last = now
+
+			local character = player.Character
+			local targetCharacter = target.Character
+
+			local root = character and character:FindFirstChild("HumanoidRootPart")
+			local targetRoot = targetCharacter and targetCharacter:FindFirstChild("HumanoidRootPart")
+
+			if not root or not targetRoot then
+				task.wait(0.1)
+				continue
+			end
+
+			if (now - lastEquipCheck) >= 0.4 then
+				lastEquipCheck = now
+				equipShortSword(player)
+			end
+
+			orbitAngles[player] += math.rad(ORBIT_SPEED) * dt
+
+			local angle = orbitAngles[player]
+			local radius = ORBIT_RADIUS
+			local offset
+
+			if ORBIT_SHAPE == "sphere" then
+				local pitch = math.sin(angle * 0.37) * (math.pi * 0.48)
+				local horizRadius = math.cos(pitch) * radius
+				local oy = math.sin(pitch) * radius
+				local ox = math.cos(angle) * horizRadius
+				local oz = math.sin(angle) * horizRadius
+
+				offset = Vector3.new(ox, oy, oz)
+			else
+				local rx, rz = radius, radius
+				local tilt = 0
+
+				if ORBIT_SHAPE == "oval" then
+					rx = radius * 1.8
+					rz = radius * 0.8
+				elseif ORBIT_SHAPE == "combo" then
+					local t = (math.sin(now * 2) + 1) / 2
+					rx = radius * (1 + 0.8 * t)
+					rz = radius * (1 - 0.2 * t)
+					tilt = now * 1.5
+				end
+
+				local ox = math.cos(angle) * rx
+				local oz = math.sin(angle) * rz
+
+				offset = Vector3.new(
+					ox * math.cos(tilt) - oz * math.sin(tilt),
+					0,
+					ox * math.sin(tilt) + oz * math.cos(tilt)
+				)
+			end
+
+			local goalPos = targetRoot.Position + offset
+			local upVector = math.abs(offset.Unit.Y) > 0.98 and Vector3.zAxis or Vector3.yAxis
+
+			character:PivotTo(CFrame.lookAt(goalPos, targetRoot.Position, upVector))
+
+			task.wait()
+		end
+
+		if orbitTasks[player] == token then
+			stopOrbit(player)
+		end
+	end)
+end
+
+--==================================================
+-- PRESS THE GAME'S OWN BUTTONS (M1 / M2 / Block / Grip)
+--==================================================
+
+-- "predict": reset your character when your HP falls to this value or lower
+local RESET_HP = 100
+
+local TOGGLE_LOOPS = {
+	m1 = { button = "M1", delay = 0.3 },
+	m2 = { button = "M2", delay = 0.8 },
+	grip = { button = "Grip", delay = 0.5 },
+}
+
+local toggleTokens = {}
+local blockHeld = false
+
+local function getGameButton(name)
+	local pg = LocalPlayer:FindFirstChild("PlayerGui")
+	local mb = pg and pg:FindFirstChild("MobileButtons")
+	local frame = mb and mb:FindFirstChild("MobileButtonsFrame")
+	return frame and frame:FindFirstChild(name)
+end
+
+local function fireButtonSignal(btn, signalName)
+	local ok = false
+
+	if firesignal then
+		ok = pcall(function()
+			firesignal(btn[signalName])
+		end)
+	end
+
+	if not ok and getconnections then
+		pcall(function()
+			for _, c in ipairs(getconnections(btn[signalName])) do
+				c:Fire()
+			end
+		end)
+	end
+end
+
+local function tapButton(name)
+	local btn = getGameButton(name)
+	if not btn then
+		return
+	end
+
+	fireButtonSignal(btn, "MouseButton1Down")
+	fireButtonSignal(btn, "Activated")
+	fireButtonSignal(btn, "MouseButton1Click")
+	fireButtonSignal(btn, "MouseButton1Up")
+end
+
+local function holdBlock(state)
+	if blockHeld == state then
+		return
+	end
+	blockHeld = state
+
+	local btn = getGameButton("Block")
+	if not btn then
+		return
+	end
+
+	fireButtonSignal(btn, state and "MouseButton1Down" or "MouseButton1Up")
+end
+
+stopToggleLoop = function(cmd)
+	toggleTokens[cmd] = nil
+
+	if cmd == "block" then
+		holdBlock(false)
+	end
+end
+
+local function startToggleLoop(cmd)
+	stopToggleLoop(cmd)
+
+	if cmd ~= "block" and cmd ~= "predict" and not TOGGLE_LOOPS[cmd] then
+		return
+	end
+
+	local token = {}
+	toggleTokens[cmd] = token
+
+	task.spawn(function()
+		while toggleTokens[cmd] == token do
+			if cmd == "block" then
+				if not blockHeld then
+					holdBlock(true)
+				else
+					local btn = getGameButton("Block")
+
+					if btn then
+						fireButtonSignal(btn, "MouseButton1Down")
+					end
+				end
+
+				task.wait(0.5)
+			elseif cmd == "predict" then
+				local char = LocalPlayer.Character
+				local hum = char and char:FindFirstChildOfClass("Humanoid")
+
+				if hum and hum.Health > 0 and hum.Health <= RESET_HP then
+					pcall(function()
+						char:BreakJoints()
+						hum.Health = 0
+					end)
+
+					task.wait(2)
+				end
+
+				task.wait(0.1)
+			else
+				tapButton(TOGGLE_LOOPS[cmd].button)
+				task.wait(TOGGLE_LOOPS[cmd].delay)
+			end
+		end
+	end)
+end
+
+--==================================================
+-- CLIENT-SIDE HITBOX RESIZER (NON-COLLIDING)
+--==================================================
+
+local REAL_HITBOX_SIZE = Vector3.new(12, 12, 12) -- moderate size avoids heavy physics/fling glitches
+local realHitboxEnabled = false
+local originalRootProps = {}
+
+local function restoreRootSize(targetPlayer)
+	local saved = originalRootProps[targetPlayer]
+	if not saved then
+		return
+	end
+
+	local character = targetPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if root and root:IsA("BasePart") then
+		pcall(function()
+			root.Size = saved.Size
+			root.CanCollide = saved.CanCollide
+			root.Massless = saved.Massless
+		end)
+	end
+
+	originalRootProps[targetPlayer] = nil
+end
+
+local function applyRealHitbox(targetPlayer)
+	if targetPlayer == LocalPlayer then
+		return
+	end
+
+	restoreRootSize(targetPlayer)
+
+	if not realHitboxEnabled then
+		return
+	end
+
+	local character = targetPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if root and root:IsA("BasePart") then
+		originalRootProps[targetPlayer] = {
+			Size = root.Size,
+			CanCollide = root.CanCollide,
+			Massless = root.Massless,
+		}
+
+		pcall(function()
+			root.Size = REAL_HITBOX_SIZE
+			root.CanCollide = false
+			root.Massless = true
+		end)
+	end
+end
+
+local function setRealHitboxes(state)
+	realHitboxEnabled = state
+
+	for _, targetPlayer in ipairs(Players:GetPlayers()) do
+		if realHitboxEnabled then
+			applyRealHitbox(targetPlayer)
+		else
+			restoreRootSize(targetPlayer)
+		end
+	end
+
+	refreshPanel()
+end
+
+local function resetAll(player)
+	stopOrbit(player)
+	setRealHitboxes(false)
+
+	for cmd in pairs(TOGGLES) do
+		stopToggleLoop(cmd)
+	end
+
+	for _, attribute in pairs(TOGGLES) do
+		player:SetAttribute(attribute, false)
+	end
+
+	player:SetAttribute("God_Training", false)
+	player:SetAttribute("God_TrainingAction", nil)
+
+	refreshPanel()
+end
+
+setToggle = function(player, cmd, value)
+	player:SetAttribute(TOGGLES[cmd], value)
+
+	if value then
+		startToggleLoop(cmd)
+	else
+		stopToggleLoop(cmd)
+	end
+
+	refreshPanel()
+end
+
+local function setTraining(player, action)
+	if action == nil or action:lower() == "off" then
+		player:SetAttribute("God_Training", false)
+		player:SetAttribute("God_TrainingAction", nil)
+	elseif TRAINING_ACTIONS[action] then
+		player:SetAttribute("God_Training", true)
+		player:SetAttribute("God_TrainingAction", action)
+	else
+		warn("Unknown training action.")
+	end
+
+	refreshPanel()
+end
+
+local function setOrbitSpeed(speed)
+	if speed and speed >= 1 and speed <= 3000 then
+		ORBIT_SPEED = math.floor(speed)
+		print("Orbit speed:", ORBIT_SPEED)
+		return true
+	end
+
+	warn("Use a speed between 1 and 3000.")
+	return false
+end
+
+local function setOrbitRadius(radius)
+	if radius and radius >= MIN_ORBIT_RADIUS and radius <= MAX_ORBIT_RADIUS then
+		ORBIT_RADIUS = math.floor(radius * 100) / 100
+		print("Orbit radius:", ORBIT_RADIUS)
+		refreshPanel()
+		return true
+	end
+
+	warn(string.format("Use a radius between %d and %d.", MIN_ORBIT_RADIUS, MAX_ORBIT_RADIUS))
+	return false
+end
+
+--==================================================
+-- VISUAL HITBOXES (LOCAL DISPLAY ONLY; ALL PLAYERS)
+--==================================================
+
+local HITBOX_SIZE = Vector3.new(1000, 1000, 1000)
+local HITBOX_COLOR = Color3.fromRGB(220, 35, 45)
+local hitboxEnabled = false -- starts off; re-enabled when toggling or starting spiral
+local playerHitboxes = {}
+
+local function removeVisualHitbox(targetPlayer)
+	local adornment = playerHitboxes[targetPlayer]
+	if adornment then
+		adornment:Destroy()
+		playerHitboxes[targetPlayer] = nil
+	end
+end
+
+local function createVisualHitbox(targetPlayer)
+	removeVisualHitbox(targetPlayer)
+
+	if not hitboxEnabled then
+		return
+	end
+
+	local character = targetPlayer.Character
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if not root then
+		return
+	end
+
+	local adornment = Instance.new("BoxHandleAdornment")
+	adornment.Name = "HL_VisualHitbox"
+	adornment.Adornee = root
+	adornment.Size = HITBOX_SIZE
+	adornment.Color3 = HITBOX_COLOR
+	adornment.Transparency = 0.45
+	adornment.AlwaysOnTop = true
+	adornment.ZIndex = 5
+	adornment.Parent = root
+
+	playerHitboxes[targetPlayer] = adornment
+end
+
+local function setVisualHitboxes(state)
+	hitboxEnabled = state
+
+	for _, targetPlayer in ipairs(Players:GetPlayers()) do
+		if hitboxEnabled then
+			createVisualHitbox(targetPlayer)
+		else
+			removeVisualHitbox(targetPlayer)
+		end
+	end
+
+	refreshPanel()
+end
+
+--==================================================
+-- COMMAND PANEL (BLOODY GORE THEME)
+--==================================================
+
+local function addStroke(instance, color, thickness, transparency)
+	local stroke = Instance.new("UIStroke")
+	stroke.Color = color
+	stroke.Thickness = thickness or 1
+	stroke.Transparency = transparency or 0
+	stroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	stroke.Parent = instance
+	return stroke
+end
+
+local function senderOrSelf(p)
+	return (p and p.DisplayName) or "Self"
+end
+
+local function buildPanel(player)
+	local playerGui = player:WaitForChild("PlayerGui")
+
+	local old = playerGui:FindFirstChild("GodPanel")
+	if old then
+		old:Destroy()
+	end
+
+	ensureNotifHolder()
+
+	local BG_MAIN = Color3.fromRGB(12, 2, 4)
+	local BG_HEADER = Color3.fromRGB(24, 4, 8)
+	local BG_CARD = Color3.fromRGB(34, 7, 11)
+	local BG_INPUT = Color3.fromRGB(18, 3, 6)
+	local ACCENT_BLOOD = Color3.fromRGB(175, 10, 22)
+	local ACCENT_BRIGHT = Color3.fromRGB(235, 38, 52)
+	local ACCENT_GOLD = Color3.fromRGB(225, 165, 45)
+	local TEXT_LIGHT = Color3.fromRGB(250, 232, 235)
+	local TEXT_MUTED = Color3.fromRGB(175, 125, 132)
+	local ON_COLOR = Color3.fromRGB(195, 14, 28)
+	local OFF_COLOR = Color3.fromRGB(28, 6, 9)
+
+	local gui = Instance.new("ScreenGui")
+	gui.Name = "GodPanel"
+	gui.ResetOnSpawn = false
+	gui.Parent = playerGui
+	panelGui = gui
+
+	local frame = Instance.new("Frame")
+	frame.Size = UDim2.new(0, 268, 0, 356)
+	frame.Position = UDim2.new(0.5, -134, 0.5, -178)
+	frame.BackgroundColor3 = BG_MAIN
+	frame.BorderSizePixel = 0
+	frame.Active = true
+	frame.Parent = gui
+	Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 6)
+	addStroke(frame, ACCENT_BRIGHT, 1.8, 0.1)
+
+	local banner = Instance.new("Frame")
+	banner.Size = UDim2.new(1, 0, 0, 22)
+	banner.Position = UDim2.new(0, 0, 0, 0)
+	banner.BackgroundColor3 = ACCENT_BLOOD
+	banner.BorderSizePixel = 0
+	banner.Parent = frame
+	Instance.new("UICorner", banner).CornerRadius = UDim.new(0, 6)
+
+	local bannerGrad = Instance.new("UIGradient")
+	bannerGrad.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, Color3.fromRGB(210, 14, 28)),
+		ColorSequenceKeypoint.new(0.5, Color3.fromRGB(120, 5, 14)),
+		ColorSequenceKeypoint.new(1, Color3.fromRGB(32, 3, 6)),
+	})
+	bannerGrad.Rotation = 0
+	bannerGrad.Parent = banner
+
+	local dripHeights = { 9, 15, 7, 13, 8 }
+	local dripX = { 28, 76, 132, 188, 228 }
+	for i = 1, #dripHeights do
+		local drip = Instance.new("Frame")
+		drip.Name = "BloodDrip" .. i
+		drip.Size = UDim2.new(0, 5, 0, dripHeights[i])
+		drip.Position = UDim2.new(0, dripX[i], 0, 18)
+		drip.BackgroundColor3 = Color3.fromRGB(175, 10, 22)
+		drip.BorderSizePixel = 0
+		drip.ZIndex = 4
+		drip.Parent = frame
+		Instance.new("UICorner", drip).CornerRadius = UDim.new(1, 0)
+	end
+
+	local topBrand = Instance.new("TextLabel")
+	topBrand.Size = UDim2.new(1, 0, 1, 0)
+	topBrand.BackgroundTransparency = 1
+	topBrand.Text = "🩸  HL GODS  🩸"
+	topBrand.TextColor3 = ACCENT_GOLD
+	topBrand.Font = Enum.Font.GothamBlack
+	topBrand.TextSize = 13
+	topBrand.ZIndex = 3
+	topBrand.Parent = banner
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, 0, 0, 28)
+	title.Position = UDim2.new(0, 0, 0, 22)
+	title.BackgroundColor3 = BG_HEADER
+	title.BorderSizePixel = 0
+	title.Text = "  // BLOODLINE PANEL"
+	title.TextColor3 = TEXT_LIGHT
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 12
+	title.Parent = frame
+	addStroke(title, Color3.fromRGB(95, 12, 20), 1, 0.2)
+
+	local body = Instance.new("ScrollingFrame")
+	body.Position = UDim2.new(0, 0, 0, 50)
+	body.Size = UDim2.new(1, 0, 1, -50)
+	body.BackgroundTransparency = 1
+	body.BorderSizePixel = 0
+	body.ScrollBarThickness = 4
+	body.ScrollBarImageColor3 = ACCENT_BRIGHT
+	body.CanvasSize = UDim2.new(0, 0, 0, 0)
+	body.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	body.Parent = frame
+
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, 6)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = body
+
+	local padding = Instance.new("UIPadding")
+	padding.PaddingTop = UDim.new(0, 10)
+	padding.PaddingBottom = UDim.new(0, 10)
+	padding.PaddingLeft = UDim.new(0, 8)
+	padding.PaddingRight = UDim.new(0, 8)
+	padding.Parent = body
+
+	local minimized = false
+	local minBtn = Instance.new("TextButton")
+	minBtn.Size = UDim2.new(0, 28, 0, 28)
+	minBtn.Position = UDim2.new(1, -28, 0, 0)
+	minBtn.BackgroundTransparency = 1
+	minBtn.Text = "-"
+	minBtn.TextColor3 = ACCENT_BRIGHT
+	minBtn.Font = Enum.Font.GothamBlack
+	minBtn.TextSize = 18
+	minBtn.Parent = title
+
+	minBtn.MouseButton1Click:Connect(function()
+		minimized = not minimized
+		body.Visible = not minimized
+		frame.Size = minimized and UDim2.new(0, 268, 0, 50) or UDim2.new(0, 268, 0, 356)
+		minBtn.Text = minimized and "+" or "-"
+	end)
+
+	local dragging, dragStart, startPos
+
+	local function beginDrag(input)
+		if
+			input.UserInputType == Enum.UserInputType.MouseButton1
+			or input.UserInputType == Enum.UserInputType.Touch
+		then
+			dragging = true
+			dragStart = input.Position
+			startPos = frame.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End then
+					dragging = false
+				end
+			end)
+		end
+	end
+
+	banner.InputBegan:Connect(beginDrag)
+	title.InputBegan:Connect(beginDrag)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if
+			dragging
+			and (
+				input.UserInputType == Enum.UserInputType.MouseMovement
+				or input.UserInputType == Enum.UserInputType.Touch
+			)
+		then
+			local delta = input.Position - dragStart
+			frame.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+
+	local order = 0
+	local function nextOrder()
+		order += 1
+		return order
+	end
+
+	local function makeLabel(text)
+		local label = Instance.new("TextLabel")
+		label.Size = UDim2.new(1, 0, 0, 18)
+		label.BackgroundTransparency = 1
+		label.Text = text ~= "" and ("▸ " .. text) or ""
+		label.TextColor3 = ACCENT_BRIGHT
+		label.TextXAlignment = Enum.TextXAlignment.Left
+		label.Font = Enum.Font.GothamBlack
+		label.TextSize = 11
+		label.LayoutOrder = nextOrder()
+		label.Parent = body
+		return label
+	end
+
+	local function makeButton(text, callback, width, accentBorder)
+		local btn = Instance.new("TextButton")
+		btn.Size = UDim2.new(width or 1, 0, 0, 28)
+		btn.BackgroundColor3 = BG_CARD
+		btn.BorderSizePixel = 0
+		btn.Text = text:upper()
+		btn.TextColor3 = TEXT_LIGHT
+		btn.Font = Enum.Font.GothamBold
+		btn.TextSize = 12
+		btn.AutoButtonColor = true
+		Instance.new("UICorner", btn).CornerRadius = UDim.new(0, 5)
+		addStroke(btn, accentBorder or Color3.fromRGB(115, 14, 24), 1.1, 0.15)
+		btn.MouseButton1Click:Connect(callback)
+		return btn
+	end
+
+	local function makeBox(placeholder, width)
+		local box = Instance.new("TextBox")
+		box.Size = UDim2.new(width or 1, 0, 0, 28)
+		box.BackgroundColor3 = BG_INPUT
+		box.BorderSizePixel = 0
+		box.PlaceholderText = placeholder
+		box.Text = ""
+		box.TextColor3 = TEXT_LIGHT
+		box.PlaceholderColor3 = TEXT_MUTED
+		box.Font = Enum.Font.GothamBold
+		box.TextSize = 12
+		box.ClearTextOnFocus = false
+		Instance.new("UICorner", box).CornerRadius = UDim.new(0, 5)
+		addStroke(box, Color3.fromRGB(120, 16, 26), 1.1, 0.2)
+		return box
+	end
+
+	local function makeRow()
+		local row = Instance.new("Frame")
+		row.Size = UDim2.new(1, 0, 0, 28)
+		row.BackgroundTransparency = 1
+		row.LayoutOrder = nextOrder()
+		row.Parent = body
+
+		local rowLayout = Instance.new("UIListLayout")
+		rowLayout.FillDirection = Enum.FillDirection.Horizontal
+		rowLayout.Padding = UDim.new(0, 6)
+		rowLayout.Parent = row
+
+		return row
+	end
+
+	-- orbit section
+	local orbitLabel = makeLabel("ORBIT [R:" .. tostring(ORBIT_RADIUS) .. "]")
+
+	table.insert(panelRefreshers, function()
+		orbitLabel.Text = "▸ ORBIT [R:" .. tostring(ORBIT_RADIUS) .. "]"
+	end)
+
+	local targetBox = makeBox("Target display / user")
+	targetBox.LayoutOrder = nextOrder()
+	targetBox.Parent = body
+
+	local orbitRow = makeRow()
+
+	makeButton("Spiral", function()
+		local target = findPlayer(targetBox.Text)
+		if target then
+			SPIRAL_LOOP_KILL = true
+			setVisualHitboxes(true)
+			startOrbit(player, target)
+			showNotif("CMD: SPIRAL", "LOOP KILL -> " .. target.DisplayName)
+		else
+			warn("Player not found.")
+		end
+	end, 0.5, ACCENT_BRIGHT).Parent = orbitRow
+
+	makeButton("Stop", function()
+		stopOrbit(player)
+		showNotif("CMD: STOP", "Orbit stopped")
+	end, 0.5).Parent = orbitRow
+
+	local loopKillBtn = makeButton("", function()
+		SPIRAL_LOOP_KILL = not SPIRAL_LOOP_KILL
+		refreshPanel()
+		showNotif("CMD: LOOPKILL", SPIRAL_LOOP_KILL and "ON" or "OFF")
+	end, 1, ACCENT_GOLD)
+	loopKillBtn.LayoutOrder = nextOrder()
+	loopKillBtn.Parent = body
+
+	table.insert(panelRefreshers, function()
+		loopKillBtn.Text = "LOOP KILL // " .. (SPIRAL_LOOP_KILL and "ON" or "OFF")
+		loopKillBtn.BackgroundColor3 = SPIRAL_LOOP_KILL and ON_COLOR or OFF_COLOR
+		loopKillBtn.TextColor3 = SPIRAL_LOOP_KILL and ACCENT_GOLD or TEXT_LIGHT
+	end)
+
+	local speedRow = makeRow()
+
+	local speedBox = makeBox("Speed (1-3000)", 0.6)
+	speedBox.Text = tostring(ORBIT_SPEED)
+	speedBox.Parent = speedRow
+
+	makeButton("Set", function()
+		if setOrbitSpeed(tonumber(speedBox.Text)) then
+			showNotif("CMD: ORBITSPEED", "Speed set to " .. tostring(ORBIT_SPEED))
+		end
+		speedBox.Text = tostring(ORBIT_SPEED)
+	end, 0.4, ACCENT_GOLD).Parent = speedRow
+
+	local radiusRow = makeRow()
+
+	local radiusBox = makeBox("Radius (" .. MIN_ORBIT_RADIUS .. "-" .. MAX_ORBIT_RADIUS .. ")", 0.6)
+	radiusBox.Text = tostring(ORBIT_RADIUS)
+	radiusBox.Parent = radiusRow
+
+	makeButton("Set", function()
+		if setOrbitRadius(tonumber(radiusBox.Text)) then
+			showNotif("CMD: ORBITRADIUS", "Radius set to " .. tostring(ORBIT_RADIUS))
+		end
+		radiusBox.Text = tostring(ORBIT_RADIUS)
+	end, 0.4, ACCENT_GOLD).Parent = radiusRow
+
+	table.insert(panelRefreshers, function()
+		if not radiusBox:IsFocused() then
+			radiusBox.Text = tostring(ORBIT_RADIUS)
+		end
+	end)
+
+	local shapeBtn = makeButton("", function()
+		local nextShape = {
+			circle = "oval",
+			oval = "combo",
+			combo = "sphere",
+			sphere = "circle",
+		}
+		ORBIT_SHAPE = nextShape[ORBIT_SHAPE] or "sphere"
+		refreshPanel()
+		showNotif("CMD: ORBITSHAPE", "Shape set to " .. ORBIT_SHAPE:upper())
+	end, 1, ACCENT_BRIGHT)
+	shapeBtn.LayoutOrder = nextOrder()
+	shapeBtn.Parent = body
+
+	table.insert(panelRefreshers, function()
+		shapeBtn.Text = "SHAPE: " .. ORBIT_SHAPE:upper()
+	end)
+
+	-- toggles section
+	makeLabel("TOGGLES")
+
+	for _, cmd in ipairs(TOGGLE_ORDER) do
+		local btn
+		btn = makeButton("", function()
+			local nextState = not (player:GetAttribute(TOGGLES[cmd]) == true)
+			setToggle(player, cmd, nextState)
+			showNotif("CMD: " .. cmd:upper(), nextState and "ON" or "OFF")
+		end)
+		btn.LayoutOrder = nextOrder()
+		btn.Parent = body
+
+		table.insert(panelRefreshers, function()
+			local on = player:GetAttribute(TOGGLES[cmd]) == true
+			btn.Text = cmd:upper() .. " // " .. (on and "ON" or "OFF")
+			btn.BackgroundColor3 = on and ON_COLOR or OFF_COLOR
+			btn.TextColor3 = on and ACCENT_GOLD or TEXT_LIGHT
+		end)
+	end
+
+	-- visual hitbox section
+	makeLabel("VISUAL HITBOXES")
+
+	local hitboxButton = makeButton("", function()
+		setVisualHitboxes(not hitboxEnabled)
+		showNotif("CMD: HITBOX", hitboxEnabled and "Visual hitboxes ON" or "Visual hitboxes OFF")
+	end, 1, ACCENT_BRIGHT)
+	hitboxButton.LayoutOrder = nextOrder()
+	hitboxButton.Parent = body
+
+	table.insert(panelRefreshers, function()
+		hitboxButton.Text = "ALL PLAYERS // " .. (hitboxEnabled and "ON" or "OFF")
+		hitboxButton.BackgroundColor3 = hitboxEnabled and ON_COLOR or OFF_COLOR
+		hitboxButton.TextColor3 = hitboxEnabled and ACCENT_GOLD or TEXT_LIGHT
+	end)
+
+	local realHitboxButton = makeButton("", function()
+		setRealHitboxes(not realHitboxEnabled)
+		showNotif("CMD: REALHB", realHitboxEnabled and "Real hitboxes ON" or "Real hitboxes OFF")
+	end, 1, ACCENT_GOLD)
+	realHitboxButton.LayoutOrder = nextOrder()
+	realHitboxButton.Parent = body
+
+	table.insert(panelRefreshers, function()
+		realHitboxButton.Text = "REAL HITBOX // " .. (realHitboxEnabled and "ON" or "OFF")
+		realHitboxButton.BackgroundColor3 = realHitboxEnabled and ON_COLOR or OFF_COLOR
+		realHitboxButton.TextColor3 = realHitboxEnabled and ACCENT_GOLD or TEXT_LIGHT
+	end)
+
+	-- training section
+	makeLabel("TRAINING")
+
+	for _, action in ipairs(TRAINING_LIST) do
+		local btn = makeButton(action, function()
+			if player:GetAttribute("God_TrainingAction") == action then
+				setTraining(player, "off")
+				showNotif("CMD: TRAIN", "OFF")
+			else
+				setTraining(player, action)
+				showNotif("CMD: TRAIN", action)
+			end
+		end)
+		btn.LayoutOrder = nextOrder()
+		btn.Parent = body
+
+		table.insert(panelRefreshers, function()
+			local active = player:GetAttribute("God_Training") == true
+				and player:GetAttribute("God_TrainingAction") == action
+			btn.BackgroundColor3 = active and ON_COLOR or OFF_COLOR
+			btn.TextColor3 = active and ACCENT_GOLD or TEXT_LIGHT
+		end)
+	end
+
+	local trainOff = makeButton("Training Off", function()
+		setTraining(player, "off")
+		showNotif("CMD: TRAIN", "OFF")
+	end)
+	trainOff.LayoutOrder = nextOrder()
+	trainOff.Parent = body
+
+	-- reset
+	makeLabel("")
+
+	local resetBtn = makeButton("🩸 BLEED OUT / RESET ALL 🩸", function()
+		resetAll(player)
+		showNotif("CMD: RESET", "All states reset")
+	end, 1, ACCENT_GOLD)
+	resetBtn.BackgroundColor3 = Color3.fromRGB(145, 8, 18)
+	resetBtn.TextColor3 = ACCENT_GOLD
+	resetBtn.LayoutOrder = nextOrder()
+	resetBtn.Parent = body
+
+	refreshPanel()
+end
+
+--==================================================
+-- CHAT COMMANDS
+--==================================================
+
+local function handleCommand(sender, message)
+	local player = LocalPlayer
+
+	local isOwner = OWNERS[sender.Name:lower()] == true
+
+	if not isOwner and not allowedUsers[sender.UserId] then
+		return
+	end
+
+	local args = string.split(message, " ")
+
+	if (args[1] or ""):lower() ~= "god" then
+		return
+	end
+
+	local cmd = (args[2] or ""):lower()
+	local actorName = sender.DisplayName or sender.Name
+
+	if cmd == "give" or cmd == "ungive" then
+		if not isOwner then
+			return
+		end
+
+		local target = findPlayer(table.concat(args, " ", 3))
+
+		if not target then
+			warn("Player not found.")
+			return
+		end
+
+		if target == LocalPlayer then
+			return
+		end
+
+		if cmd == "give" then
+			allowedUsers[target.UserId] = true
+			print("Gave access to " .. target.Name)
+			showNotif("CMD: GIVE", actorName .. " -> " .. target.DisplayName)
+		else
+			allowedUsers[target.UserId] = nil
+			print("Removed access from " .. target.Name)
+			showNotif("CMD: UNGIVE", actorName .. " -> " .. target.DisplayName)
+		end
+	elseif cmd == "immune" or cmd == "unimmune" then
+		local targetName = table.concat(args, " ", 3)
+		local target = findPlayer(targetName)
+
+		if not target then
+			warn("Player not found.")
+			return
+		end
+
+		if target == LocalPlayer then
+			return
+		end
+
+		if cmd == "immune" then
+			setPlayerImmune(target, true)
+			print("Marked immune: " .. target.DisplayName .. " (@" .. target.Name .. ")")
+			showNotif("CMD: IMMUNE", actorName .. " -> " .. target.DisplayName)
+		else
+			setPlayerImmune(target, false)
+			print("Removed immunity: " .. target.DisplayName .. " (@" .. target.Name .. ")")
+			showNotif("CMD: UNIMMUNE", actorName .. " -> " .. target.DisplayName)
+		end
+	elseif cmd == "spiral" then
+		local shape = (args[4] or ""):lower()
+
+		if shape == "circle" or shape == "oval" or shape == "combo" or shape == "sphere" then
+			ORBIT_SHAPE = shape
+			refreshPanel()
+		end
+
+		local target = findPlayer(args[3])
+
+		if target then
+			SPIRAL_LOOP_KILL = true
+			setVisualHitboxes(true)
+			startOrbit(player, target)
+			showNotif("CMD: SPIRAL", "LOOP KILL -> " .. target.DisplayName)
+		else
+			warn("Player not found.")
+		end
+	elseif cmd == "loopkill" then
+		local setting = (args[3] or ""):lower()
+		if setting == "on" then
+			SPIRAL_LOOP_KILL = true
+			refreshPanel()
+			showNotif("CMD: LOOPKILL", actorName .. " -> ON")
+		elseif setting == "off" then
+			SPIRAL_LOOP_KILL = false
+			refreshPanel()
+			showNotif("CMD: LOOPKILL", actorName .. " -> OFF")
+		else
+			warn("Use: god loopkill on / off")
+		end
+	elseif cmd == "stop" then
+		stopOrbit(player)
+		showNotif("CMD: STOP", actorName .. " stopped orbit")
+	elseif cmd == "reset" then
+		resetAll(player)
+		showNotif("CMD: RESET", actorName .. " reset all")
+	elseif cmd == "panel" then
+		if panelGui then
+			panelGui.Enabled = not panelGui.Enabled
+			showNotif("CMD: PANEL", actorName .. " toggled panel")
+		end
+	elseif cmd == "realhb" then
+		local setting = (args[3] or ""):lower()
+		if setting == "on" then
+			setRealHitboxes(true)
+			showNotif("CMD: REALHB", actorName .. " -> ON")
+		elseif setting == "off" then
+			setRealHitboxes(false)
+			showNotif("CMD: REALHB", actorName .. " -> OFF")
+		else
+			warn("Use: god realhb on / off")
+		end
+	elseif cmd == "orbitshape" then
+		local shape = (args[3] or ""):lower()
+
+		if shape == "circle" or shape == "oval" or shape == "combo" or shape == "sphere" then
+			ORBIT_SHAPE = shape
+			refreshPanel()
+			showNotif("CMD: ORBITSHAPE", actorName .. " -> " .. shape:upper())
+		else
+			warn("Use: god orbitshape circle / oval / combo / sphere")
+		end
+	elseif cmd == "orbitspeed" then
+		if setOrbitSpeed(tonumber(args[3])) then
+			showNotif("CMD: ORBITSPEED", actorName .. " -> " .. tostring(ORBIT_SPEED))
+		end
+	elseif cmd == "orbitradius" then
+		if setOrbitRadius(tonumber(args[3])) then
+			showNotif("CMD: ORBITRADIUS", actorName .. " -> " .. tostring(ORBIT_RADIUS))
+		end
+	elseif cmd == "train" then
+		local actionArg = table.concat(args, " ", 3)
+		setTraining(player, actionArg)
+		showNotif("CMD: TRAIN", actorName .. " -> " .. (actionArg ~= "" and actionArg or "OFF"))
+	elseif TOGGLES[cmd] then
+		local setting = (args[3] or ""):lower()
+
+		if setting == "on" then
+			setToggle(player, cmd, true)
+			showNotif("CMD: " .. cmd:upper(), actorName .. " -> ON")
+		elseif setting == "off" then
+			setToggle(player, cmd, false)
+			showNotif("CMD: " .. cmd:upper(), actorName .. " -> OFF")
+		else
+			warn("Use on or off.")
+		end
+	end
+end
+
+local function setupPlayer(player)
+	player.Chatted:Connect(function(message)
+		handleCommand(player, message)
+	end)
+
+	player.CharacterAdded:Connect(function()
+		task.wait(1)
+		createVisualHitbox(player)
+		applyRealHitbox(player)
+	end)
+
+	if player.Character then
+		task.defer(createVisualHitbox, player)
+		task.defer(applyRealHitbox, player)
+	end
+
+	if player == LocalPlayer then
+		for _, attribute in pairs(TOGGLES) do
+			player:SetAttribute(attribute, false)
+		end
+
+		player:SetAttribute("God_Training", false)
+
+		buildPanel(player)
+	end
+end
+
+Players.PlayerAdded:Connect(setupPlayer)
+
+Players.PlayerRemoving:Connect(function(player)
+	allowedUsers[player.UserId] = nil
+	immuneUsers[player.UserId] = nil
+	stopOrbit(player)
+	removeVisualHitbox(player)
+	restoreRootSize(player)
+end)
+
+for _, player in ipairs(Players:GetPlayers()) do
+	setupPlayer(player)
+end
+
+print("PRIVATE GOD COMMAND SYSTEM LOADED FOR: " .. LocalPlayer.Name)
